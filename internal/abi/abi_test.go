@@ -367,7 +367,7 @@ func TestJSONRoundTripInterface(t *testing.T) {
 	iface := abi.Interface{
 		Functions: []abi.Function{
 			{
-				Name: "decimals",
+				Name:   "decimals",
 				Inputs: []abi.Param{},
 				Outputs: []abi.Type{
 					{Kind: "u32", Display: "u32"},
@@ -409,7 +409,7 @@ func TestJSONRoundTripCase(t *testing.T) {
 	t.Parallel()
 
 	case_ := abi.Case{
-		Name: "Low",
+		Name:  "Low",
 		Value: 1,
 		Payload: []abi.Type{
 			{Kind: "address", Display: "Address"},
