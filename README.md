@@ -176,6 +176,18 @@ footprint
 simulated against ledger 4014077
 ```
 
+**Pass an argument:**
+
+```bash
+soroprobe simulate CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC balance \
+  addr:GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF
+```
+
+Every argument takes the same `type:value` form, so `addr:` is encoded as a
+Soroban `Address`. This placeholder account holds none of the asset, so the
+returned balance is `0`. All the supported types are under
+[Argument encoding](#argument-encoding).
+
 **Inspect its state health:**
 
 ```bash
@@ -219,6 +231,25 @@ liveUntilLedgerSeq >= currentLedgerSeq
 
 so the remaining lifetime, in ledgers, is `liveUntilLedgerSeq - currentLedgerSeq`.
 Zero means it expires with the current ledger. Negative means it already has.
+
+**Example.** An abbreviated `getLedgerEntries` response for an instance entry:
+
+```json
+{
+  "entries": [
+    {
+      "liveUntilLedgerSeq": 4073187,
+      "lastModifiedLedgerSeq": 4014103
+    }
+  ],
+  "latestLedger": 4014275
+}
+```
+
+At ledger 4014275 that entry has `4073187 - 4014275 = 58912` ledgers left
+(about 3.4 days at five seconds per ledger). That is below the default warning
+threshold of 120960 and above the critical one of 17280, so it is reported as
+**warning**: still live, but due for an extension.
 
 **What expiry costs depends on durability, and the difference matters:**
 
@@ -276,6 +307,18 @@ entries, RPC returns a `restorePreamble`. SoroProbe surfaces this as
 restoration; it does not perform one.
 
 ## CLI reference
+
+Every command prints its own arguments, flags and the [global flags](#global-flags)
+with `--help`. Reading help never contacts the network:
+
+```
+$ soroprobe inspect --help
+Read a contract's instance and code entries, and report how close each is to
+expiring.
+…
+Usage:
+  soroprobe inspect <contract-id> [flags]
+```
 
 ### `soroprobe simulate <contract-id> <function> [args...]` or `simulate --file <calls.json>`
 
@@ -819,6 +862,44 @@ only verify sources and images you trust. Values starting with `-` are rejected
 for `--source`, `--rev` and `--image`, and metadata read from the contract is
 held to the same rule.
 
+### `soroprobe tx <hash>`
+
+Fetches a submitted transaction with `getTransaction` and explains it:
+
+- the contract function it called and the decoded arguments
+- what it returned
+- the resources it declared, the resource fee it offered and was charged, and the total fee charged
+- the contract events it emitted
+
+A failed transaction shows its result code, the invokeHostFunction result (such as `Trapped`) and the host or contract error from its diagnostic events. A transaction older than the RPC's retention window gives a clear error naming the window the RPC covers. `--json` prints the same report.
+
+### `soroprobe wasm <contract-id | file.wasm>`
+
+Reads a contract's WebAssembly, from a local file or a deployed contract's code entry. It reports:
+
+- the size and hash
+- exported functions
+- imported host functions
+- the `contractmetav0` metadata (Rust and SDK versions, custom entries)
+- the `contractenvmetav0` interface version
+
+A malformed module is an error, never a crash; the parser is fuzzed.
+
+It also flags **privileged functions that never require authorization**. For each exported function whose name contains one of the `--privileged` fragments (upgrade, set_admin, withdraw, mint, burn, pause and similar by default), it builds the call graph from the code section and looks for a path to the `require_auth` or `require_auth_for_args` host function. The verdict is one of:
+
+- `requires_auth`, with the call chain
+- `no_auth_found`, an admin action anyone could call
+- `unknown`, when only an indirect call could lead there
+
+This is a heuristic: a path does not prove every route through the function authorizes, and authorization done another way is not seen.
+
+### Environment version in `check`
+
+`check` compares the protocol a contract's WASM was built for (its `contractenvmetav0` interface version) with the protocol the network reports through `getNetwork`:
+
+- A contract built for a newer protocol than the network runs is a FAIL: it cannot run until the network upgrades.
+- A pre-release build on mainnet is a WARN.
+- The step is skipped for Stellar Asset Contracts.
 ### Comparing footprints: `simulate --compare <contract2>` and `soroprobe diff <a.json> <b.json>`
 
 `--compare` simulates the same call on a second contract, such as a new version of the same code. `diff` compares two saved `simulate --json` reports. Both print:
@@ -882,6 +963,24 @@ entries, and expired entries are dropped on read.
 `--log-level`, `--log-format`, `--timeout`, `--warn-ledgers`,
 `--critical-ledgers`, `--sorovault-url`.
 
+They apply to every command and can go before or after it. This inspects the
+testnet native-asset contract against an explicit endpoint, with a 30-second
+RPC timeout and a wider warning threshold:
+
+```bash
+soroprobe inspect CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+  --rpc-url https://soroban-testnet.stellar.org \
+  --network-passphrase "Test SDF Network ; September 2015" \
+  --timeout 30s --warn-ledgers 200000 --json | jq '.instance.thresholds'
+```
+
+```json
+{
+  "warn": 200000,
+  "critical": 17280
+}
+```
+
 ## Argument encoding
 
 Arguments use a `type:value` form:
@@ -907,6 +1006,33 @@ soroprobe simulate CDLZ... transfer \
 | `vec` | `vec:["u32:1","u32:2"]`, `vec:[1, 2]` |
 | `map` | `map:[["sym:a","u32:1"],["sym:b","u32:2"]]` |
 
+A runnable version against the public testnet: it simulates a transfer of
+10000000 base units from the testnet friendbot account (funded, so the call
+succeeds) to the native-asset contract. Nothing is submitted. The
+`authorizations` section prints the arguments as they were encoded:
+
+```
+$ soroprobe simulate CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC transfer \
+    addr:GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR \
+    addr:CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+    i128:10000000
+…
+SUCCESS  the call would succeed
+…
+authorizations
+  GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR
+    CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC::transfer("GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR", "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC", "10000000")
+…
+```
+
+An argument that does not parse is rejected before any request is sent, and
+the error names its position (counted from 0):
+
+```
+$ soroprobe simulate CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC decimals u32:abc
+error: arg 0: argument "u32:abc": expected a base-10 integer, got "abc"
+```
+
 ### Token amounts
 
 Token functions take amounts in **base units**, so 10 XLM-equivalent of a
@@ -931,6 +1057,28 @@ integer arithmetic, never with floating point, so no amount is ever off by a
 rounding error. An amount with more fractional digits than the token has
 decimals — `i128:10.12345@2` — is **rejected** rather than rounded, because a
 rounded amount is a different amount. Negative amounts and zero work.
+
+To see the conversion, simulate a 10.5-token transfer of the testnet native
+asset (7 decimals) and read the encoded amount back from the authorization it
+requires (`auth` in `--json` output):
+
+```
+$ soroprobe simulate CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC transfer \
+    addr:GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR \
+    addr:CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+    i128:10.5@7 --json | jq -r '.auth[0].root_invocation.args[2]'
+105000000
+```
+
+Too many fractional digits fail before anything is simulated:
+
+```
+$ soroprobe simulate CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC transfer \
+    addr:GAIH3ULLFQ4DGSECF2AR555KZ4KNDGEKN4AFI4SU2M7B43MGK3QJZNSR \
+    addr:CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+    i128:10.12345@2
+error: arg 2: argument "i128:10.12345@2": amount "10.12345@2" has 5 fractional digits but the token has 2 decimals, so it cannot be represented exactly
+```
 
 The scale is part of the argument, so it needs a type prefix: a bare `10.5@7`
 is not an amount, it is a string.
@@ -995,6 +1143,13 @@ SoroProbe falls back to inference and says so in a `note:` line (`abi_note`
 in JSON), rather than failing a probe that would otherwise work. The network
 is matched by passphrase, so a mainnet probe never picks up a testnet
 interface.
+
+For contracts under development or in air-gapped CI environments, you can provide
+the contract's interface JSON from a local file using `--abi-file <path>` (or
+`ABI_FILE` in the environment). The file format is the `interface` object of
+SoroVault's ABI JSON, so saving output from `sorovault get <id> --json > abi.json`
+produces a valid file. Giving both `--abi-file` and `--sorovault-url` together
+is an error.
 
 Collections are typed element by element: for a `Vec<u32>` parameter, `[1, 2]`
 becomes `vec:["u32:1","u32:2"]`, and a `Map<Symbol, u32>` given as

@@ -1,6 +1,8 @@
 package abi_test
 
 import (
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,6 +33,30 @@ func conformingToken(t *testing.T) *abi.Interface {
 	return iface
 }
 
+func TestStandardNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns the supported names sorted", func(t *testing.T) {
+		t.Parallel()
+
+		names := abi.StandardNames()
+		require.NotEmpty(t, names)
+		assert.Contains(t, names, "sep41")
+		assert.True(t, sort.StringsAreSorted(names), "names are sorted: %v", names)
+		assert.Equal(t, names, abi.StandardNames(), "the result is stable")
+	})
+
+	t.Run("the error path lists every supported name", func(t *testing.T) {
+		t.Parallel()
+
+		// A typo must be a one-step fix, so the error quotes every name
+		// StandardNames returns.
+		_, err := abi.LookupStandard("not-a-standard")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), strings.Join(abi.StandardNames(), ", "))
+	})
+}
+
 func TestLookupStandard(t *testing.T) {
 	t.Parallel()
 
@@ -42,6 +68,13 @@ func TestLookupStandard(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"erc20"`)
 	assert.Contains(t, err.Error(), "sep41")
+}
+
+func BenchmarkLookupStandard(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _ = abi.LookupStandard("sep41")
+	}
 }
 
 func TestVerifyAcceptsAConformingToken(t *testing.T) {

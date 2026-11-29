@@ -406,6 +406,82 @@ profiles:
 	})
 }
 
+func TestLoadWithProfileEdgeCases(t *testing.T) {
+	// Table-driven edge cases: empty input, invalid input, and boundary values.
+	tests := []struct {
+		name        string
+		setup       func(t *testing.T) (path string, profile string)
+		wantErr     string
+		validateCfg func(t *testing.T, cfg config.Config)
+	}{
+		{
+			name: "empty path with profile requested and no config file present",
+			setup: func(t *testing.T) (string, string) {
+				t.Helper()
+				t.Chdir(t.TempDir())
+				return "", "staging"
+			},
+			wantErr: `profile "staging" requested but no config file found`,
+		},
+		{
+			name: "invalid input with unparseable timeout duration in profile",
+			setup: func(t *testing.T) (string, string) {
+				t.Helper()
+				content := `{
+					"profiles": {
+						"bad_timeout": {
+							"timeout": "not-a-valid-duration"
+						}
+					}
+				}`
+				return writeConfigFile(t, "soroprobe.json", content), "bad_timeout"
+			},
+			wantErr: "timeout: time: invalid duration",
+		},
+		{
+			name: "boundary values in profile zero out ledgers and timeout",
+			setup: func(t *testing.T) (string, string) {
+				t.Helper()
+				content := `{
+					"warn_ledgers": 100,
+					"critical_ledgers": 10,
+					"timeout": "15s",
+					"profiles": {
+						"zero_boundary": {
+							"warn_ledgers": 0,
+							"critical_ledgers": 0,
+							"timeout": "0s"
+						}
+					}
+				}`
+				return writeConfigFile(t, "soroprobe.json", content), "zero_boundary"
+			},
+			validateCfg: func(t *testing.T, cfg config.Config) {
+				t.Helper()
+				assert.EqualValues(t, 0, cfg.WarnLedgers)
+				assert.EqualValues(t, 0, cfg.CriticalLedgers)
+				assert.Zero(t, cfg.Timeout)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path, profile := tt.setup(t)
+			cfg, err := config.LoadWithProfile(path, profile)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+			} else {
+				require.NoError(t, err)
+				if tt.validateCfg != nil {
+					tt.validateCfg(t, cfg)
+				}
+			}
+		})
+	}
+}
+
 func TestLogFileCannotSetTheAPIToken(t *testing.T) {
 	// The token is a secret, so the config file cannot carry one: an
 	// "api_token" key is ignored rather than honored, and the operator is
@@ -449,7 +525,7 @@ func TestEnvVarsAreRead(t *testing.T) {
 	t.Setenv(config.EnvTimeout, "90s")
 	t.Setenv(config.EnvWarnLedgers, "500")
 	t.Setenv(config.EnvCriticalLedgers, "50")
-	t.Setenv(config.EnvSoroVaultURL, "https://vault.example.com")
+	t.Setenv(config.EnvABIFile, "/path/to/abi.json")
 	t.Chdir(t.TempDir())
 
 	cfg, err := config.Load("")
@@ -464,7 +540,7 @@ func TestEnvVarsAreRead(t *testing.T) {
 	assert.Equal(t, 90*time.Second, cfg.Timeout)
 	assert.EqualValues(t, 500, cfg.WarnLedgers)
 	assert.EqualValues(t, 50, cfg.CriticalLedgers)
-	assert.Equal(t, "https://vault.example.com", cfg.SoroVaultURL)
+	assert.Equal(t, "/path/to/abi.json", cfg.ABIFile)
 	require.NoError(t, cfg.Validate())
 }
 
@@ -544,6 +620,10 @@ func TestValidate(t *testing.T) {
 			"use at least",
 		},
 		{"sorovault url without scheme", func(c *config.Config) { c.SoroVaultURL = "localhost:8080" }, "sorovault url"},
+		{"both sorovault and abi-file", func(c *config.Config) {
+			c.SoroVaultURL = "http://localhost:8080"
+			c.ABIFile = "abi.json"
+		}, "giving both --abi-file and --sorovault-url is an error"},
 	}
 
 	for _, tt := range tests {
@@ -668,6 +748,13 @@ func TestParseLogFormat(t *testing.T) {
 	assert.Contains(t, err.Error(), "json")
 }
 
+func BenchmarkParseLogFormat(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_, _ = config.ParseLogFormat("json")
+	}
+}
+
 func TestLoggerJSONEmitsParseableLines(t *testing.T) {
 	// The point of JSON mode is that a CI log aggregator can filter on
 	// fields — contract, status — instead of regex-parsing the text handler's
@@ -722,4 +809,48 @@ func TestLoggerHonoursLogLevel(t *testing.T) {
 
 	assert.NotContains(t, buf.String(), "suppressed")
 	assert.Contains(t, buf.String(), "kept")
+}
+
+func TestConfigMarshalsAndUnmarshals(t *testing.T) {
+	t.Parallel()
+
+	// Every serialized field carries a distinct non-zero value, so a wrong tag
+	// or type cannot hide behind a zero. CORSOrigins, APIToken and
+	// SoroForgeToken are json:"-" by design — they are secrets or
+	// environment-only settings — so they stay unset and take no part in the
+	// comparison.
+	warn := uint32(700)
+	critical := uint32(70)
+	original := config.Config{
+		RPCURL:                 "https://rpc.example.org",
+		NetworkPassphrase:      "Example Network ; 2026",
+		SourceAccount:          config.DefaultSourceAccount,
+		HTTPAddr:               "127.0.0.1:9090",
+		HTTPRateLimitPerMinute: 120,
+		HTTPRateLimitBurst:     20,
+		HTTPTrustForwardedFor:  true,
+		HTTPTLSCert:            "/etc/soroprobe/cert.pem",
+		HTTPTLSKey:             "/etc/soroprobe/key.pem",
+		LogLevel:               "debug",
+		LogFormat:              "json",
+		Timeout:                45 * time.Second,
+		WarnLedgers:            1_000,
+		CriticalLedgers:        100,
+		ThresholdOverrides: health.ThresholdOverrides{
+			Instance: &health.ThresholdOverride{Warn: &warn},
+			Code:     &health.ThresholdOverride{Critical: &critical},
+			Data:     &health.ThresholdOverride{Warn: &warn, Critical: &critical},
+		},
+		SoroVaultURL:    "http://sorovault.example.org",
+		InspectCacheTTL: 4 * time.Second,
+		BaseFee:         200,
+	}
+
+	data, err := json.Marshal(original)
+	require.NoError(t, err)
+
+	var decoded config.Config
+	require.NoError(t, json.Unmarshal(data, &decoded))
+
+	assert.Equal(t, original, decoded)
 }

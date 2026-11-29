@@ -49,6 +49,12 @@ with no internet. The suite replays responses recorded from the public testnet
 into `internal/stellar/stellartest/testdata`. If you need new network data, add
 it to the recorder rather than reaching out from a test.
 
+For example, run the full suite without configuring an RPC endpoint:
+
+```bash
+go test ./...
+```
+
 **SoroProbe is read-only.** It simulates and inspects. Pull requests that submit
 transactions, deploy contracts, or perform restorations are out of scope — that
 boundary is what makes the tool safe to point at mainnet and safe to run in CI.
@@ -75,10 +81,23 @@ internal/probe    simulate / inspect / check orchestration
 internal/api      chi HTTP handlers mirroring the CLI
 ```
 
+For example, a CLI option flows through the command package into shared probe
+logic, while the HTTP handler stays in its own package:
+
+```text
+cmd/soroprobe/  ->  internal/probe/  <-  internal/api/
+```
+
 The CLI and the API both render the same result structs from `probe`. Adding a
 field there surfaces it in both; please do not add a field to only one.
 
 ## Common contributions
+
+For a focused check while working on a ScVal change, run:
+
+```bash
+go test ./internal/scval
+```
 
 ### Adding an ScVal type
 
@@ -107,6 +126,12 @@ Encoders live in a registry keyed by type name.
 5. Add the type to the `argHelp` table in `cmd/soroprobe/commands.go` and to the
    README's argument table.
 
+For example, a round-trip test row for the existing `u32` argument looks like:
+
+```go
+{"u32", "u32:42", xdr.ScValTypeScvU32, uint32(42)},
+```
+
 Nothing outside `internal/scval` needs to change.
 
 ### Adding an RPC method
@@ -117,6 +142,21 @@ Nothing outside `internal/scval` needs to change.
    the compile-time `var _ stellar.Client = (*Fake)(nil)` assertion will tell
    you if you forget.
 4. If it needs fixture data, add it to the recorder and run `make fixtures`.
+
+For example, the `GetLatestLedger` forwarding method in `RPCClient` looks like:
+
+```go
+func (c *RPCClient) GetLatestLedger(ctx context.Context) (protocol.GetLatestLedgerResponse, error) {
+    ctx, cancel := c.withTimeout(ctx)
+    defer cancel()
+
+    resp, err := c.inner.GetLatestLedger(ctx)
+    if err != nil {
+        return resp, fmt.Errorf("getLatestLedger: %w", err)
+    }
+    return resp, nil
+}
+```
 
 ### Adding or recording a fixture
 
@@ -147,6 +187,17 @@ Fixtures are pretty-printed and stable so diffs remain clean.
 `internal/health` is self-contained and has no dependency on RPC types, which
 makes it the easiest package to work in. Statuses are ordered by `Severity()`;
 if you add one, place it in that ordering and extend the ordering test.
+
+For example, thresholds are measured in ledgers; this classifies an entry with
+100 ledgers remaining as critical:
+
+```go
+currentLedger := uint32(1_000_000)
+liveUntil := currentLedger + 100
+thresholds := health.Thresholds{Warn: 1_000, Critical: 100}
+ttl := health.Evaluate(&liveUntil, currentLedger, health.DurabilityPersistent, thresholds)
+fmt.Println(ttl.Status) // critical
+```
 
 ### Re-verifying after a protocol upgrade
 
