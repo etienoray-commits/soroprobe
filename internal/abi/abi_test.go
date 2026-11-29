@@ -316,6 +316,14 @@ func TestNetworkNameEdgeCases(t *testing.T) {
 	}
 }
 
+func BenchmarkNetworkName(b *testing.B) {
+	b.ReportAllocs()
+	passphrase := "Test SDF Network ; September 2015"
+	for i := 0; i < b.N; i++ {
+		_ = abi.NetworkName(passphrase)
+	}
+}
+
 // TestJSONRoundTripFunction tests that a Function struct can be marshaled
 // and unmarshaled round-trip through JSON without losing data.
 func TestJSONRoundTripFunction(t *testing.T) {
